@@ -7,11 +7,12 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// WireGuard tunnel from NetworkManager: a bar button (lit when up, dimmed when
-// down) with a popup in the style of the network panel — on/off switch, link
-// stats, peer and DNS. Left click opens the popup, right click toggles the
-// tunnel, middle click refreshes. State follows `nmcli monitor` events; the
-// timer is only a fallback. Ping/DNS probes run only while the popup is open.
+// WireGuard tunnel from NetworkManager: a bar button (lit when up, red when
+// down, dimmed while switching) with a popup in the style of the network panel —
+// on/off switch, link stats, peer and DNS. Left click opens the popup, right
+// click toggles the tunnel, middle click refreshes. State follows `nmcli monitor`
+// events; the timer is only a fallback. Ping/DNS probes run only while the popup
+// is open.
 Panel {
   id: root
   moduleName: "marska.wireguard"
@@ -228,8 +229,8 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: "󰖂"
-    dimmed: !root.connected || root.busy
-    active: root.lastError !== "" || root.missing
+    dimmed: root.busy
+    active: !root.busy && (!root.connected || root.lastError !== "" || root.missing)
     tooltipText: root.opened ? "" : root.tooltip
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.toggleTunnel()

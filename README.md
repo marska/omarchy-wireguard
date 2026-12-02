@@ -5,7 +5,8 @@ WireGuard status and on/off toggle for the [Omarchy](https://omarchy.org/) bar.
 ![WireGuard popup in the Omarchy bar](preview.png)
 
 A bar widget for a WireGuard tunnel managed by NetworkManager. The icon is lit
-when the tunnel is up and dimmed when it is down. Clicking it opens a popup in
+when the tunnel is up, red when it is down and dimmed while it is connecting or
+disconnecting. Clicking it opens a popup in
 the style of the built-in network panel:
 
 - on/off switch (`nmcli connection up/down`, runs as your user, no root privileges),
