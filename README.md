@@ -5,7 +5,8 @@ WireGuard status and on/off toggle for the [Omarchy](https://omarchy.org/) bar.
 ![WireGuard popup in the Omarchy bar](preview.png)
 
 A bar widget for a WireGuard tunnel managed by NetworkManager. The icon is lit
-when the tunnel is up, red when it is down and dimmed while it is connecting or
+when the tunnel is up, red when it is down or not responding (3 lost pings in a
+row) and dimmed while it is connecting or
 disconnecting. Clicking it opens a popup in
 the style of the built-in network panel:
 
@@ -18,7 +19,9 @@ the style of the built-in network panel:
 - tunnel DNS server and lookup time through the tunnel.
 
 State follows `nmcli monitor`, so changes made elsewhere show up immediately.
-Ping and DNS probes only run while the popup is open.
+The tunnel is pinged every 10 s in the background (every 2 s with the popup
+open), so a dead link turns the icon red within about 30 s. DNS probes only run
+while the popup is open.
 
 ## Requirements
 

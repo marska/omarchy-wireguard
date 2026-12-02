@@ -11,8 +11,8 @@ import "Model.js" as Model
 // down, dimmed while switching) with a popup in the style of the network panel —
 // on/off switch, link stats, peer and DNS. Left click opens the popup, right
 // click toggles the tunnel, middle click refreshes. State follows `nmcli monitor`
-// events; the timer is only a fallback. Ping/DNS probes run only while the popup
-// is open.
+// events; the timer is only a fallback. The tunnel is pinged every 10 s (2 s with
+// the popup open) to catch a dead link; DNS probes run only while it is open.
 Panel {
   id: root
   moduleName: "marska.wireguard"
@@ -45,6 +45,9 @@ Panel {
 
   property var pingSamples: []           // ms, -1 for a lost probe; newest last
   property real lastPingAt: 0
+  property int failedPings: 0            // consecutive, popup open or not
+  // Up as far as NetworkManager knows, but nothing answers through it.
+  readonly property bool unreachable: connected && failedPings >= 3
   readonly property int pingWindow: 20   // samples behind the ping and loss figures
   readonly property int pingHistory: 60  // samples in the chart: 2 min at one probe per 2 s
   readonly property var recentPings: pingSamples.slice(-pingWindow)
@@ -67,6 +70,7 @@ Panel {
     if (missing) return "NO PROFILE"
     if (info.state === "activating") return "CONNECTING…"
     if (info.state === "deactivating") return "DISCONNECTING…"
+    if (unreachable) return "NO RESPONSE"
     return connected ? "CONNECTED" : "DISCONNECTED"
   }
 
@@ -74,6 +78,7 @@ Panel {
     if (missing) return "WireGuard: no connection in NetworkManager"
     var name = info.name !== "" ? info.name : "WireGuard"
     if (lastError !== "") return name + ": " + lastError
+    if (unreachable) return name + ": no response from " + pingHost
     if (connected) return name + ": connected" + (info.address !== "" ? " (" + info.address + ")" : "")
     return name + ": " + stateText.toLowerCase()
   }
@@ -103,6 +108,7 @@ Panel {
     }
     if (next.device !== prevDevice) {
       pingSamples = []
+      failedPings = 0
       dnsLookupMs = -2
     }
     prevDevice = next.device
@@ -114,6 +120,9 @@ Panel {
   }
 
   function pushPing(ms) {
+    failedPings = ms < 0 ? failedPings + 1 : 0
+    // The chart covers popup-open probes only; background ones are spaced wider.
+    if (!opened) return
     pingSamples = pingSamples.concat([ms]).slice(-pingHistory)
     lastPingAt = Date.now() / 1000
   }
@@ -124,10 +133,13 @@ Panel {
   }
 
   onPreferredConnectionChanged: refresh()
-  onPingHostChanged: pingSamples = []
+  onPingHostChanged: {
+    pingSamples = []
+    failedPings = 0
+  }
   onOpenedChanged: {
     if (!opened) return
-    // Probes pause while the popup is closed; don't join old samples to new ones.
+    // The chart pauses while the popup is closed; don't join old samples to new ones.
     if (Date.now() / 1000 - lastPingAt > 10) pingSamples = []
     refresh()
   }
@@ -209,8 +221,8 @@ Panel {
   }
 
   Timer {
-    interval: 2000
-    running: root.opened && root.connected && root.pingHost !== ""
+    interval: root.opened ? 2000 : 10000
+    running: root.connected && root.pingHost !== ""
     repeat: true
     triggeredOnStart: true
     onTriggered: if (!pingProc.running) pingProc.running = true
@@ -230,7 +242,7 @@ Panel {
     bar: root.bar
     text: "󰖂"
     dimmed: root.busy
-    active: !root.busy && (!root.connected || root.lastError !== "" || root.missing)
+    active: !root.busy && (!root.connected || root.unreachable || root.lastError !== "" || root.missing)
     tooltipText: root.opened ? "" : root.tooltip
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.toggleTunnel()
