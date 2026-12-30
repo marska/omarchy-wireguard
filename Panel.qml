@@ -7,12 +7,13 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// WireGuard tunnel from NetworkManager: a bar button (lit when up, red when
-// down, dimmed while switching) with a popup in the style of the network panel —
-// on/off switch, link stats, peer and DNS. Left click opens the popup, right
-// click toggles the tunnel, middle click refreshes. State follows `nmcli monitor`
-// events; the timer is only a fallback. The tunnel is pinged every 10 s (2 s with
-// the popup open) to catch a dead link; DNS probes run only while it is open.
+// WireGuard tunnels from NetworkManager: a bar button (lit when any is up, red
+// when none is, dimmed while switching) with a popup in the style of the network
+// panel — on/off switches, then link stats, peer and DNS of the selected tunnel.
+// Left click opens the popup, right click toggles the selected tunnel, middle
+// click refreshes. State follows `nmcli monitor` events; the timer is only a
+// fallback. The selected tunnel is pinged every 10 s (2 s with the popup open) to
+// catch a dead link; DNS probes run only while it is open.
 Panel {
   id: root
   moduleName: "marska.wireguard"
@@ -25,14 +26,18 @@ Panel {
   readonly property string pingHostSetting: setting("pingHost", "")
   readonly property string dnsTestHost: setting("dnsTestHost", "example.com")
 
-  property var info: Model.parseStatus("")
+  property var tunnels: []
+  property string selectedUuid: ""       // picked by the user; empty until then
+  property var info: Model.emptyTunnel() // the selected tunnel
+  property int hoverIndex: -1
   property bool missing: false
   property string lastError: ""
 
   readonly property bool connected: info.state === "activated"
-  readonly property bool transitioning: info.state === "activating" || info.state === "deactivating"
-  readonly property bool busy: toggleProc.running || transitioning
-  readonly property string pingHost: pingHostSetting !== "" ? pingHostSetting : info.dns
+  readonly property bool anyConnected: tunnels.some(function(t) { return t.state === "activated" })
+  readonly property bool busy: toggleProc.running || tunnels.some(function(t) { return isTransitioning(t) })
+  readonly property bool multiple: tunnels.length > 1
+  readonly property string pingHost: Model.pingHostFor(pingHostSetting, info)
 
   // Throughput from deltas between successive samples; a new device resets
   // the baseline so a reconnect doesn't manufacture a spike.
@@ -66,21 +71,10 @@ Panel {
   property real dnsLookupMs: -2          // -2 = no sample yet, -1 = failed
   property real now: Date.now() / 1000
 
-  readonly property string stateText: {
-    if (missing) return "NO PROFILE"
-    if (info.state === "activating") return "CONNECTING…"
-    if (info.state === "deactivating") return "DISCONNECTING…"
-    if (unreachable) return "NO RESPONSE"
-    return connected ? "CONNECTED" : "DISCONNECTED"
-  }
-
   readonly property string tooltip: {
     if (missing) return "WireGuard: no connection in NetworkManager"
-    var name = info.name !== "" ? info.name : "WireGuard"
-    if (lastError !== "") return name + ": " + lastError
-    if (unreachable) return name + ": no response from " + pingHost
-    if (connected) return name + ": connected" + (info.address !== "" ? " (" + info.address + ")" : "")
-    return name + ": " + stateText.toLowerCase()
+    if (tunnels.length === 0) return "WireGuard"
+    return tunnels.map(function(t) { return describe(t) }).join("\n")
   }
 
   implicitWidth: button.implicitWidth
@@ -90,11 +84,54 @@ Panel {
     if (!statusProc.running) statusProc.running = true
   }
 
-  function toggleTunnel() {
-    if (missing || info.name === "" || toggleProc.running) return
+  function isTransitioning(tunnel) {
+    return tunnel.state === "activating" || tunnel.state === "deactivating"
+  }
+
+  function isBusy(tunnel) {
+    return isTransitioning(tunnel) || (toggleProc.running && toggleProc.target === tunnel.uuid)
+  }
+
+  function stateText(tunnel) {
+    if (missing) return "NO PROFILE"
+    if (tunnel.state === "activating") return "CONNECTING…"
+    if (tunnel.state === "deactivating") return "DISCONNECTING…"
+    if (unreachable && tunnel.uuid === info.uuid) return "NO RESPONSE"
+    return tunnel.state === "activated" ? "CONNECTED" : "DISCONNECTED"
+  }
+
+  function errorFor(tunnel) {
+    return tunnel.uuid === toggleProc.target ? lastError : ""
+  }
+
+  function describe(tunnel) {
+    var error = errorFor(tunnel)
+    if (error !== "") return tunnel.name + ": " + error
+    if (unreachable && tunnel.uuid === info.uuid) return tunnel.name + ": no response from " + pingHost
+    if (tunnel.state === "activated") return tunnel.name + ": connected" + (tunnel.address !== "" ? " (" + tunnel.address + ")" : "")
+    return tunnel.name + ": " + stateText(tunnel).toLowerCase()
+  }
+
+  function select(tunnel) {
+    selectedUuid = tunnel.uuid
+    applyStatus(Model.pick(tunnels, selectedUuid, preferredConnection))
+  }
+
+  function moveSelection(delta) {
+    if (!multiple) return
+    var index = tunnels.findIndex(function(t) { return t.uuid === info.uuid })
+    select(tunnels[Math.max(0, Math.min(tunnels.length - 1, index + delta))])
+  }
+
+  function toggleTunnel(tunnel) {
+    if (missing || tunnel.uuid === "" || toggleProc.running) return
+    var up = tunnel.state !== "activated"
     lastError = ""
-    toggleProc.command = ["nmcli", "connection", connected ? "down" : "up", "id", info.name]
+    toggleProc.target = tunnel.uuid
+    toggleProc.command = ["bash", "-c", Model.toggleScript, "bash", up ? "up" : "down", tunnel.uuid]
+      .concat(up ? Model.conflicting(tunnels, tunnel) : [])
     toggleProc.running = true
+    select(tunnel)
   }
 
   function applyStatus(next) {
@@ -106,7 +143,7 @@ Panel {
       downloadRate = 0
       uploadRate = 0
     }
-    if (next.device !== prevDevice) {
+    if (next.device !== prevDevice || next.uuid !== info.uuid) {
       pingSamples = []
       failedPings = 0
       dnsLookupMs = -2
@@ -152,23 +189,32 @@ Panel {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function toggleTunnel(): void { root.toggleTunnel() }
+    function toggleTunnel(): void { root.toggleTunnel(root.info) }
+    function toggleConnection(name: string): string {
+      var tunnel = root.tunnels.find(function(t) { return t.name === name })
+      if (!tunnel) return "No WireGuard connection named " + name
+      if (toggleProc.running) return "Busy"
+      root.toggleTunnel(tunnel)
+      return "OK"
+    }
     function refresh(): void { root.refresh() }
     function status(): string { return root.tooltip }
   }
 
   Process {
     id: statusProc
-    command: ["bash", "-c", Model.statusScript, "bash", root.preferredConnection]
+    command: ["bash", "-c", Model.statusScript, "bash"]
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
     onExited: function(exitCode) {
       root.missing = exitCode !== 0
-      root.applyStatus(Model.parseStatus(root.missing ? "" : statusOut.text))
+      root.tunnels = Model.parseStatus(root.missing ? "" : statusOut.text)
+      root.applyStatus(Model.pick(root.tunnels, root.selectedUuid, root.preferredConnection))
     }
   }
 
   Process {
     id: toggleProc
+    property string target: ""
     stderr: StdioCollector { id: toggleErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (exitCode !== 0) {
@@ -177,24 +223,27 @@ Panel {
         Quickshell.execDetached(["notify-send", "-u", "critical", "WireGuard", root.lastError])
       }
       root.refresh()
+      settle.restart()
     }
   }
 
   Process {
     id: pingProc
+    property string target: ""  // the tunnel probed; a late answer isn't the next one's
     command: ["env", "LC_ALL=C", "ping", "-n", "-c", "1", "-W", "1", root.pingHost]
     stdout: StdioCollector { id: pingOut; waitForEnd: true }
     onExited: function(exitCode) {
-      root.pushPing(exitCode === 0 ? Model.parsePing(pingOut.text) : -1)
+      if (target === root.info.uuid) root.pushPing(exitCode === 0 ? Model.parsePing(pingOut.text) : -1)
     }
   }
 
   Process {
     id: dnsProc
+    property string target: ""
     command: ["resolvectl", "query", "--cache=no", "-i", root.info.device, root.dnsTestHost]
     stdout: StdioCollector { id: dnsOut; waitForEnd: true }
     onExited: function(exitCode) {
-      root.dnsLookupMs = exitCode === 0 ? Model.parseDnsLookup(dnsOut.text) : -1
+      if (target === root.info.uuid) root.dnsLookupMs = exitCode === 0 ? Model.parseDnsLookup(dnsOut.text) : -1
     }
   }
 
@@ -209,7 +258,9 @@ Panel {
   }
 
   Timer { id: restartMonitor; interval: 5000; onTriggered: monitorProc.running = true }
-  Timer { id: debounce; interval: 300; onTriggered: root.refresh() }
+  // NM reports "connected" about half a second before it lists the address.
+  Timer { id: debounce; interval: 300; onTriggered: { root.refresh(); settle.restart() } }
+  Timer { id: settle; interval: 1200; onTriggered: root.refresh() }
 
   // 1.5 s while the popup is open (live rates), otherwise a slow fallback.
   Timer {
@@ -225,15 +276,23 @@ Panel {
     running: root.connected && root.pingHost !== ""
     repeat: true
     triggeredOnStart: true
-    onTriggered: if (!pingProc.running) pingProc.running = true
+    onTriggered: {
+      if (pingProc.running) return
+      pingProc.target = root.info.uuid
+      pingProc.running = true
+    }
   }
 
   Timer {
     interval: 5000
-    running: root.opened && root.connected && root.info.device !== ""
+    running: root.opened && root.connected && root.info.device !== "" && root.info.dns !== ""
     repeat: true
     triggeredOnStart: true
-    onTriggered: if (!dnsProc.running) dnsProc.running = true
+    onTriggered: {
+      if (dnsProc.running) return
+      dnsProc.target = root.info.uuid
+      dnsProc.running = true
+    }
   }
 
   BarIconButton {
@@ -242,10 +301,10 @@ Panel {
     bar: root.bar
     text: "󰖂"
     dimmed: root.busy
-    active: !root.busy && (!root.connected || root.unreachable || root.lastError !== "" || root.missing)
+    active: !root.busy && (!root.anyConnected || root.unreachable || root.lastError !== "" || root.missing)
     tooltipText: root.opened ? "" : root.tooltip
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.toggleTunnel()
+      if (buttonCode === Qt.RightButton) root.toggleTunnel(root.info)
       else if (buttonCode === Qt.MiddleButton) root.refresh()
       else root.toggle()
     }
@@ -264,12 +323,13 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onActivateRequested: root.toggleTunnel()
+      onMoveRequested: function(dx, dy) { root.moveSelection(dy) }
+      onActivateRequested: root.toggleTunnel(root.info)
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refresh()
-        else if (t === "w" || t === "W") root.toggleTunnel()
+        else if (t === "w" || t === "W") root.toggleTunnel(root.info)
       }
     }
 
@@ -280,8 +340,23 @@ Panel {
       anchors.top: parent.top
       spacing: Style.space(12)
 
-      // ---------- Hero: icon · connection + state · switch ----------
+      // ---------- Tunnels: one row each, click to see the details below ----------
+      Column {
+        visible: root.multiple
+        width: parent.width
+        spacing: Style.space(4)
+
+        // Counted rather than bound to the array, so a refresh updates the
+        // rows in place instead of rebuilding them under the pointer.
+        Repeater {
+          model: root.multiple ? root.tunnels.length : 0
+          TunnelRow {}
+        }
+      }
+
+      // ---------- Hero, for a single tunnel: icon · connection + state · switch ----------
       Item {
+        visible: !root.multiple
         width: parent.width
         implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight, powerSwitch.implicitHeight)
 
@@ -301,11 +376,11 @@ Panel {
           id: powerSwitch
           interactive: !root.missing
           checked: root.connected || root.info.state === "activating"
-          busy: root.busy
+          busy: root.isBusy(root.info)
           foreground: root.bar.foreground
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          onToggled: root.toggleTunnel()
+          onToggled: root.toggleTunnel(root.info)
 
           PanelToolTip {
             visible: powerSwitch.containsMouse
@@ -337,7 +412,7 @@ Panel {
           Text {
             textFormat: Text.PlainText
             width: parent.width
-            text: root.lastError !== "" ? root.lastError.toUpperCase() : root.stateText
+            text: root.lastError !== "" ? root.lastError.toUpperCase() : root.stateText(root.info)
             color: root.lastError !== "" ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.caption
@@ -393,7 +468,7 @@ Panel {
       // Last 2 min of pings, newest on the right, scaled from 0 so a steady
       // link reads as a flat line. Lost probes break the line with a red bar.
       Column {
-        visible: root.connected
+        visible: root.connected && root.pingHost !== ""
         width: parent.width
         spacing: Style.spacing.labelGap
 
@@ -510,8 +585,13 @@ Panel {
             copyable: !!root.info.endpoint
             tooltipText: "Copy endpoint"
           }
-          InfoLabel { text: "Allowed IPs" }
-          DetailValue { text: root.info.allowedIps || "--" }
+          InfoLabel { text: "Allowed IPs"; Layout.alignment: Qt.AlignTop }
+          DetailValue {
+            text: root.info.allowedIps || "--"
+            // Takes what the label leaves and wraps, however long the list is.
+            Layout.preferredWidth: 1
+            wrapMode: Text.WordWrap
+          }
           InfoLabel { text: "Public Key" }
           DetailValue {
             text: Model.shortKey(root.info.peerKey)
@@ -524,12 +604,12 @@ Panel {
 
       // ---------- DNS ----------
       PanelSeparator {
-        visible: root.connected
+        visible: root.connected && root.info.dns !== ""
         foreground: root.bar.foreground
       }
 
       Column {
-        visible: root.connected
+        visible: root.connected && root.info.dns !== ""
         width: parent.width
         spacing: Style.space(10)
 
@@ -560,6 +640,72 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  component TunnelRow: CursorSurface {
+    id: row
+    required property int index
+    readonly property var tunnel: root.tunnels[index] || Model.emptyTunnel()
+    readonly property string error: root.errorFor(tunnel)
+
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(rowLabels.implicitHeight, rowSwitch.implicitHeight) + Style.space(12)
+    hasCursor: root.hoverIndex === index
+    current: tunnel.uuid === root.info.uuid
+    foreground: root.bar.foreground
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: root.hoverIndex = row.index
+      onExited: if (root.hoverIndex === row.index) root.hoverIndex = -1
+      onClicked: root.select(row.tunnel)
+    }
+
+    Column {
+      id: rowLabels
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(10)
+      anchors.right: rowSwitch.left
+      anchors.rightMargin: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        text: row.tunnel.name
+        color: root.bar.foreground
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.body
+        font.bold: true
+        elide: Text.ElideRight
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        text: row.error !== "" ? row.error.toUpperCase() : root.stateText(row.tunnel)
+        color: row.error !== "" ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        font.letterSpacing: 1.2
+        elide: Text.ElideRight
+      }
+    }
+
+    ToggleSwitch {
+      id: rowSwitch
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      checked: row.tunnel.state === "activated" || row.tunnel.state === "activating"
+      busy: root.isBusy(row.tunnel)
+      foreground: root.bar.foreground
+      onToggled: root.toggleTunnel(row.tunnel)
     }
   }
 

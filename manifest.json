@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "marska.wireguard",
   "name": "WireGuard",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "marska",
   "license": "MIT",
-  "description": "NetworkManager WireGuard tunnel in the Omarchy bar: popup with an on/off switch, ping chart, throughput, peer and DNS details.",
+  "description": "NetworkManager WireGuard tunnels in the Omarchy bar: popup with on/off switches, ping chart, throughput, peer and DNS details.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "WireGuard",
-    "description": "Left click opens the popup (switch, ping chart, traffic, peer, DNS), right click toggles the tunnel, middle click refreshes.",
+    "description": "Left click opens the popup (switches, ping chart, traffic, peer, DNS), right click toggles the selected tunnel, middle click refreshes.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -30,14 +30,14 @@
         "type": "string",
         "label": "Connection name",
         "defaultValue": "",
-        "description": "NetworkManager connection to control. Empty means the first WireGuard connection."
+        "description": "NetworkManager connection selected by default. Empty means the first one that is up."
       },
       {
         "key": "pingHost",
         "type": "string",
         "label": "Ping host",
         "defaultValue": "",
-        "description": "Host pinged through the tunnel. Empty means the tunnel's DNS server."
+        "description": "Host pinged through the tunnel, or name=host pairs separated by commas. Empty means the tunnel's DNS server."
       },
       {
         "key": "dnsTestHost",
