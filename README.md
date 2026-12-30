@@ -5,8 +5,7 @@ WireGuard status and on/off toggle for the [Omarchy](https://omarchy.org/) bar.
 ![WireGuard popup in the Omarchy bar](preview.png)
 
 A bar widget for the WireGuard tunnels managed by NetworkManager. The icon is lit
-when any tunnel is up, red when none is or the selected one is not responding
-(3 lost pings in a row) and dimmed while one is connecting or disconnecting.
+when any tunnel is up, red when none is or one is not responding, and dimmed while one is connecting or disconnecting.
 Clicking it opens a popup in the style of the built-in network panel:
 
 - a list of all tunnels, when there is more than one; click a row to see its
@@ -24,6 +23,15 @@ State follows `nmcli monitor`, so changes made elsewhere show up immediately.
 The selected tunnel is pinged every 10 s in the background (every 2 s with the popup
 open), so a dead link turns the icon red within about 30 s. DNS probes only run
 while the popup is open.
+
+### No response
+
+NetworkManager reports a tunnel as connected even if the server never answers.
+The plugin shows "NO RESPONSE" instead when a tunnel sends data and
+
+- nothing has ever come back for 15 s (wrong key, unreachable or blocked server),
+- nothing has come back for 4 minutes on a tunnel that used to work, or
+- the selected tunnel loses 3 pings in a row.
 
 ### Several tunnels at once
 

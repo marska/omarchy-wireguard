@@ -30,7 +30,7 @@ exec nmcli connection "$action" uuid "$target"
 `
 
 function emptyTunnel() {
-  return { name: "", uuid: "", state: "", device: "", address: "", dns: "", neverDefault: false, peerKey: "", endpoint: "", allowedIps: "", rx: -1, tx: -1, since: 0 }
+  return { name: "", uuid: "", state: "", device: "", address: "", dns: "", neverDefault: false, peerKey: "", endpoint: "", allowedIps: "", rx: -1, tx: -1, since: 0, silent: false }
 }
 
 // All tunnels, sorted by name so rows keep their place when one connects.
@@ -96,6 +96,26 @@ function pick(tunnels, uuid, preferredName) {
     || first(function(t) { return preferredName !== "" && t.name === preferredName })
     || first(function(t) { return t.state === "activated" })
     || tunnels[0] || emptyTunnel()
+}
+
+// NM calls a tunnel activated as soon as its interface exists, whether or not
+// the server ever answers. Marks tunnels that keep sending and get nothing back:
+// 15 s for one that never got an answer, else 4 min, since a live WireGuard
+// session in use renews its handshake (an answer) at least every 3 min.
+// Returns the bookkeeping to pass in as `history` next time; t is in seconds.
+function markSilent(history, tunnels, t) {
+  var next = {}
+  tunnels.forEach(function(tunnel) {
+    if (tunnel.state !== "activated" || tunnel.rx < 0) return
+    var before = history[tunnel.uuid]
+    // A changed rx is an answer; a lower tx is a new interface after a reconnect.
+    if (!before || before.rx !== tunnel.rx || tunnel.tx < before.tx)
+      before = { tx: tunnel.rx === 0 ? 0 : tunnel.tx, waitingSince: 0 }
+    var waitingSince = before.waitingSince || (tunnel.tx > before.tx ? t : 0)
+    tunnel.silent = waitingSince > 0 && t - waitingSince >= (tunnel.rx === 0 ? 15 : 240)
+    next[tunnel.uuid] = { rx: tunnel.rx, tx: tunnel.tx, waitingSince: waitingSince }
+  })
+  return next
 }
 
 function takesAllTraffic(tunnel) {

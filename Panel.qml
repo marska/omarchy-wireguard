@@ -30,12 +30,16 @@ Panel {
   property string selectedUuid: ""       // picked by the user; empty until then
   property var info: Model.emptyTunnel() // the selected tunnel
   property int hoverIndex: -1
+  property var silenceHistory: ({})      // see Model.markSilent
   property bool missing: false
   property string lastError: ""
 
   readonly property bool connected: info.state === "activated"
   readonly property bool anyConnected: tunnels.some(function(t) { return t.state === "activated" })
   readonly property bool busy: toggleProc.running || tunnels.some(function(t) { return isTransitioning(t) })
+  readonly property bool anyNoResponse: tunnels.some(function(t) { return noResponse(t) })
+  // Connected but not heard from yet: look again soon instead of in a minute.
+  readonly property bool awaitingAnswer: tunnels.some(function(t) { return t.state === "activated" && t.rx === 0 && !t.silent })
   readonly property bool multiple: tunnels.length > 1
   readonly property string pingHost: Model.pingHostFor(pingHostSetting, info)
 
@@ -88,6 +92,10 @@ Panel {
     return tunnel.state === "activating" || tunnel.state === "deactivating"
   }
 
+  function noResponse(tunnel) {
+    return tunnel.silent || (unreachable && tunnel.uuid === info.uuid)
+  }
+
   function isBusy(tunnel) {
     return isTransitioning(tunnel) || (toggleProc.running && toggleProc.target === tunnel.uuid)
   }
@@ -96,7 +104,7 @@ Panel {
     if (missing) return "NO PROFILE"
     if (tunnel.state === "activating") return "CONNECTING…"
     if (tunnel.state === "deactivating") return "DISCONNECTING…"
-    if (unreachable && tunnel.uuid === info.uuid) return "NO RESPONSE"
+    if (noResponse(tunnel)) return "NO RESPONSE"
     return tunnel.state === "activated" ? "CONNECTED" : "DISCONNECTED"
   }
 
@@ -108,6 +116,7 @@ Panel {
     var error = errorFor(tunnel)
     if (error !== "") return tunnel.name + ": " + error
     if (unreachable && tunnel.uuid === info.uuid) return tunnel.name + ": no response from " + pingHost
+    if (tunnel.silent) return tunnel.name + ": no response from the server"
     if (tunnel.state === "activated") return tunnel.name + ": connected" + (tunnel.address !== "" ? " (" + tunnel.address + ")" : "")
     return tunnel.name + ": " + stateText(tunnel).toLowerCase()
   }
@@ -207,7 +216,9 @@ Panel {
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
     onExited: function(exitCode) {
       root.missing = exitCode !== 0
-      root.tunnels = Model.parseStatus(root.missing ? "" : statusOut.text)
+      var tunnels = Model.parseStatus(root.missing ? "" : statusOut.text)
+      root.silenceHistory = Model.markSilent(root.silenceHistory, tunnels, Date.now() / 1000)
+      root.tunnels = tunnels
       root.applyStatus(Model.pick(root.tunnels, root.selectedUuid, root.preferredConnection))
     }
   }
@@ -262,9 +273,10 @@ Panel {
   Timer { id: debounce; interval: 300; onTriggered: { root.refresh(); settle.restart() } }
   Timer { id: settle; interval: 1200; onTriggered: root.refresh() }
 
-  // 1.5 s while the popup is open (live rates), otherwise a slow fallback.
+  // 1.5 s while the popup is open (live rates), 5 s until a new tunnel answers,
+  // otherwise a slow fallback.
   Timer {
-    interval: root.opened ? 1500 : Math.max(10, root.refreshIntervalSec) * 1000
+    interval: root.opened ? 1500 : root.awaitingAnswer ? 5000 : Math.max(10, root.refreshIntervalSec) * 1000
     running: true
     repeat: true
     triggeredOnStart: true
@@ -301,7 +313,7 @@ Panel {
     bar: root.bar
     text: "󰖂"
     dimmed: root.busy
-    active: !root.busy && (!root.anyConnected || root.unreachable || root.lastError !== "" || root.missing)
+    active: !root.busy && (!root.anyConnected || root.anyNoResponse || root.lastError !== "" || root.missing)
     tooltipText: root.opened ? "" : root.tooltip
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.toggleTunnel(root.info)
@@ -413,7 +425,7 @@ Panel {
             textFormat: Text.PlainText
             width: parent.width
             text: root.lastError !== "" ? root.lastError.toUpperCase() : root.stateText(root.info)
-            color: root.lastError !== "" ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
+            color: root.lastError !== "" || root.noResponse(root.info) ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -688,7 +700,7 @@ Panel {
         textFormat: Text.PlainText
         width: parent.width
         text: row.error !== "" ? row.error.toUpperCase() : root.stateText(row.tunnel)
-        color: row.error !== "" ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
+        color: row.error !== "" || root.noResponse(row.tunnel) ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
         font.family: root.bar.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
