@@ -16,7 +16,8 @@ Clicking it opens a popup in the style of the built-in network panel:
 - a minimal line chart of the last 2 minutes of pings, with jitter and the worst
   ping; lost probes break the line with a red bar,
 - live receive/send rate, total downloaded/uploaded, tunnel IP, connection time,
-- peer endpoint, allowed IPs and public key (click to copy),
+- peer endpoint, allowed IPs and public key (click to copy), hidden while every
+  tunnel is down,
 - tunnel DNS server and lookup time through the tunnel.
 
 State follows `nmcli monitor`, so changes made elsewhere show up immediately.

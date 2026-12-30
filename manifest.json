@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "marska.wireguard",
   "name": "WireGuard",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "marska",
   "license": "MIT",
   "description": "NetworkManager WireGuard tunnels in the Omarchy bar: popup with on/off switches, ping chart, throughput, peer and DNS details.",

@@ -556,14 +556,14 @@ Panel {
         }
       }
 
-      // ---------- Peer ----------
+      // ---------- Peer (hidden while every tunnel is down) ----------
       PanelSeparator {
-        visible: root.info.peerKey !== ""
+        visible: root.anyConnected && root.info.peerKey !== ""
         foreground: root.bar.foreground
       }
 
       Column {
-        visible: root.info.peerKey !== ""
+        visible: root.anyConnected && root.info.peerKey !== ""
         width: parent.width
         spacing: Style.space(10)
 
